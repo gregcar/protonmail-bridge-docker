@@ -100,13 +100,6 @@ services:
     volumes:
       - protonmail-data:/root
 
-  # If paperless-ngx is in the same compose file, no ports needed —
-  # use the container name directly as the IMAP host.
-  # Otherwise, expose locally:
-  # ports:
-  #   - "127.0.0.1:1025:25"
-  #   - "127.0.0.1:1143:143"
-
 volumes:
   protonmail-data:
 ```
@@ -121,12 +114,19 @@ docker compose up -d
 
 ## Connecting paperless-ngx
 
-In the paperless-ngx admin UI under **Mail Accounts**, configure:
+Bridge listens only on loopback. A shared Docker network or published ports
+do not reach these listeners. For Compose, add `network_mode: "service:protonmail-bridge"`
+to the mail client service instead of `networks` or `ports`; publish any required
+client UI ports on the namespace owner. In Kubernetes, use a proxy sidecar in
+the same pod and expose only the proxy's TLS ports.
+
+For a client sharing Bridge's network namespace, use the port shown by `info`
+in the paperless-ngx admin UI under **Mail Accounts**:
 
 | Setting       | Value                                      |
 |---------------|--------------------------------------------|
-| IMAP server   | `protonmail-bridge` (container name, if same compose file) |
-| IMAP port     | `143`                                      |
+| IMAP server   | `127.0.0.1`                                |
+| IMAP port     | `1143` by default                          |
 | Username      | `yourname@proton.me`                       |
 | Password      | The bridge-generated password from `info`  |
 | Security      | STARTTLS                                   |
@@ -169,7 +169,7 @@ Check the logs: `docker logs protonmail-bridge`. Most commonly caused by a missi
 
 **paperless-ngx can't connect**
 - Confirm the bridge container is running: `docker ps`
-- Check that both containers are on the same Docker network (same compose file = automatic)
+- Check that the client shares Bridge's network namespace or uses a same-pod proxy.
 - Verify you're using the bridge-generated password, not your Proton account password
 - Try `docker exec -it protonmail-bridge /protonmail/proton-bridge --cli` then `>>> info` to confirm credentials are still valid
 
@@ -190,7 +190,7 @@ docker run --rm -it \
 
 - Source: official [ProtonMail/proton-bridge](https://github.com/ProtonMail/proton-bridge) repository, cloned at the latest upstream release tag in CI (or `master` for local builds without `BRIDGE_VERSION`)
 - Build target: `make build-nogui` — compiles the bridge without any Qt/GUI dependencies
-- One patch applied at build time: `internal/constants/constants.go` is modified to bind on `0.0.0.0` instead of `127.0.0.1`, so the bridge is reachable from other containers
+- The upstream loopback binding is preserved for both IMAP and SMTP.
 - Multi-stage build: Go toolchain and source are discarded, only the compiled binary + runtime libs end up in the final image
 - CI: GitHub Actions using a native `ubuntu-24.04-arm` runner (no QEMU emulation)
 

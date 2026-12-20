@@ -15,10 +15,6 @@ RUN apt-get update && apt-get install -y \
 RUN git clone --depth=1 --branch="${BRIDGE_VERSION}" https://github.com/ProtonMail/proton-bridge.git /build
 WORKDIR /build
 
-# Critical: patch bridge to listen on 0.0.0.0 instead of 127.0.0.1
-# Without this, no other container can reach the IMAP/SMTP ports
-RUN sed -i 's/127\.0\.0\.1/0.0.0.0/g' internal/constants/constants.go
-
 RUN make build-nogui
 
 # ─── Stage 2: Runtime ─────────────────────────────────────────────────────────
@@ -46,6 +42,5 @@ COPY gpgparams /protonmail/gpgparams
 RUN chmod +x /protonmail/entrypoint.sh
 
 VOLUME /root
-EXPOSE 25 143
 
 ENTRYPOINT ["/protonmail/entrypoint.sh"]

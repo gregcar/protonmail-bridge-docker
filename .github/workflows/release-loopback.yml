@@ -1,0 +1,85 @@
+name: Release Bridge loopback build
+on:
+  push:
+    tags: ['v*-loopback.*']
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/gregcar/protonmail-bridge-docker
+
+jobs:
+  verify:
+    if: github.repository == 'gregcar/protonmail-bridge-docker'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build locally on runner
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-loopback\.[0-9]+$ ]]
+          docker build --build-arg "BRIDGE_VERSION=${GITHUB_REF_NAME%-loopback.*}" -t bridge:verify .
+      - name: Check IMAP and SMTP on loopback with empty state
+        run: |
+          docker run -d --name bridge bridge:verify
+          trap 'docker rm -fv bridge' EXIT
+          for attempt in {1..60}; do
+            if docker exec bridge awk '
+              $4 == "0A" && $2 == "0100007F:0477" { imap=1 }
+              $4 == "0A" && $2 == "0100007F:0401" { smtp=1 }
+              END { exit !(imap && smtp) }
+            ' /proc/net/tcp; then
+              echo "IMAP and SMTP listening on 127.0.0.1"
+              exit 0
+            fi
+            [[ $(docker inspect -f '{{.State.Running}}' bridge) == true ]] || break
+            sleep 3
+          done
+          docker logs bridge 2>&1 | grep -Ei 'error|failed|fatal' | tail -10 || true
+          exit 1
+      - run: docker save -o "$RUNNER_TEMP/bridge.tar" bridge:verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bridge-${{ matrix.runner }}
+          path: ${{ runner.temp }}/bridge.tar
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: bridge-*
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish tested images under a new tag
+        run: |
+          tag="$IMAGE:$GITHUB_REF_NAME"
+          if docker buildx imagetools inspect "$tag" 2>inspect-error; then
+            echo "Refusing to replace $tag" >&2
+            exit 1
+          fi
+          grep -Ei 'not found|manifest unknown' inspect-error || { cat inspect-error; exit 1; }
+          for archive in bridge-*/bridge.tar; do
+            docker load -i "$archive"
+            arch=$(docker image inspect bridge:verify --format '{{.Architecture}}')
+            docker tag bridge:verify "$tag-$arch"
+            docker push "$tag-$arch"
+          done
+          docker buildx imagetools create -t "$tag" "$tag-amd64" "$tag-arm64"
+          docker buildx imagetools inspect "$tag"
