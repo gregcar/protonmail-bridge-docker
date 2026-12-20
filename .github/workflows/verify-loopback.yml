@@ -1,0 +1,40 @@
+name: Verify Bridge loopback build
+on:
+  push:
+    branches: [verify-bridge-loopback-3272]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build locally on runner
+        run: docker build --build-arg BRIDGE_VERSION=v3.27.2 -t bridge:verify .
+      - name: Check IMAP and SMTP on loopback with empty state
+        run: |
+          docker run -d --name bridge bridge:verify
+          trap 'docker rm -fv bridge' EXIT
+          for attempt in {1..60}; do
+            if docker exec bridge awk '
+              $4 == "0A" && $2 == "0100007F:0477" { imap=1 }
+              $4 == "0A" && $2 == "0100007F:0401" { smtp=1 }
+              END { exit !(imap && smtp) }
+            ' /proc/net/tcp; then
+              echo "IMAP and SMTP listening on 127.0.0.1"
+              exit 0
+            fi
+            [[ $(docker inspect -f '{{.State.Running}}' bridge) == true ]] || break
+            sleep 3
+          done
+          docker logs bridge 2>&1 | grep -Ei 'error|failed|fatal' | tail -10 || true
+          exit 1
